@@ -12,6 +12,19 @@ const assetPath = (...segments) => path.join(appRoot, "assets", ...segments);
 
 // Path to save the configuration file
 const configPath = path.join(app.getPath("userData"), "servio-config.json");
+const settingsPath = path.join(app.getPath("userData"), "servio-settings.json");
+const DEFAULT_RESTART_DELAY_SECONDS = 5;
+const isValidRestartDelay = (value) => Number.isInteger(value) && value >= 0 && value <= 3600;
+const loadAppSettings = () => {
+    try {
+        const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+        if (isValidRestartDelay(settings.restartDelaySeconds)) return settings;
+    } catch {
+        // Existing installations use the default until settings are saved.
+    }
+    return { restartDelaySeconds: DEFAULT_RESTART_DELAY_SECONDS };
+};
+let appSettings = loadAppSettings();
 
 let mainWindow;
 let tray = null;
@@ -26,7 +39,6 @@ const partialOutput = {};
 
 const MAX_OUTPUT_LINES = 1000;
 const MAX_RESTARTS = 5;
-const RESTART_DELAY = 2000;
 const RESTART_RESET_TIME = 60000;
 const KILL_GRACE_TIME = 3000;
 
@@ -265,8 +277,32 @@ const flushPartialOutput = (alias, isError = false) => {
     }
 };
 
+const scheduleRestart = (alias, config, details = {}) => {
+    cancelRestart(alias);
+    const delay = appSettings.restartDelaySeconds * 1000;
+    processMetadata[alias] = { ...processMetadata[alias], status: 'restarting' };
+    appendOutput(alias, `[Servio] Restarting in ${delay / 1000}s...\n`, false);
+    sendToRenderer("process-restarting", alias, { ...details, delay });
+    restartTimers[alias] = setTimeout(() => {
+        delete restartTimers[alias];
+        if (!app.isQuitting && !processes[alias]) {
+            const result = startProcess(alias, config.folder, config.command, true);
+            if (!result.success) {
+                processMetadata[alias] = { ...processMetadata[alias], status: 'error' };
+                appendOutput(alias, `[Servio] ${result.message}\n`, true);
+                sendToRenderer("process-stopped", alias, { wasError: true, status: 'error' });
+            }
+        }
+        updateTrayMenu();
+    }, delay);
+    updateTrayMenu();
+};
+
 // Start a process
 const startProcess = (alias, folder, command, isRestart = false) => {
+    if (app.isQuitting || stopRequests.has(alias)) {
+        return { success: false, message: `Process for ${alias} cannot start while stopping.` };
+    }
     if (processes[alias]) {
         return { success: false, message: `Process for ${alias} is already running.` };
     }
@@ -323,7 +359,13 @@ const startProcess = (alias, folder, command, isRestart = false) => {
         const wasKilledOrCrashed = !wasManualStop && (!!spawnError || code !== 0 || signal !== null);
         const configs = loadConfig();
         const config = configs.find(c => c.alias === alias);
-        const willRestart = wasKilledOrCrashed && !!config?.autoRestart;
+        const manualRestart = stopRequest?.reason === 'restart' && !!config && !app.isQuitting;
+        if (restartCounts[alias] && Date.now() - restartCounts[alias].firstRestartTime > RESTART_RESET_TIME) {
+            delete restartCounts[alias];
+        }
+        const willAutoRestart = !app.isQuitting && wasKilledOrCrashed && !!config?.autoRestart
+            && (restartCounts[alias]?.count || 0) < MAX_RESTARTS;
+        const willRestart = manualRestart || willAutoRestart;
 
         if (stopRequest?.forceTimer) {
             clearTimeout(stopRequest.forceTimer);
@@ -360,6 +402,7 @@ const startProcess = (alias, folder, command, isRestart = false) => {
         });
 
         if (wasManualStop) {
+            if (manualRestart) scheduleRestart(alias, config, { manual: true });
             updateTrayMenu();
             return;
         }
@@ -368,32 +411,22 @@ const startProcess = (alias, folder, command, isRestart = false) => {
             const reason = spawnError ? spawnError.message : signal ? `killed by ${signal}` : `exited with code ${code}`;
             showNotification(
                 `${alias} stopped`,
-                `Process ${reason}. ${config?.autoRestart ? 'Restarting...' : 'Click to view logs.'}`,
+                `Process ${reason}. ${willAutoRestart ? 'Restarting...' : 'Click to view logs.'}`,
                 'error'
             );
 
             // Auto-restart logic
-            if (config?.autoRestart) {
+            if (config?.autoRestart && !app.isQuitting) {
                 if (!restartCounts[alias]) {
-                    restartCounts[alias] = { count: 0, firstRestartTime: Date.now() };
-                }
-
-                // Reset counter if enough time has passed
-                if (Date.now() - restartCounts[alias].firstRestartTime > RESTART_RESET_TIME) {
                     restartCounts[alias] = { count: 0, firstRestartTime: Date.now() };
                 }
 
                 if (restartCounts[alias].count < MAX_RESTARTS) {
                     restartCounts[alias].count++;
-                    processMetadata[alias] = {
-                        ...processMetadata[alias],
-                        status: 'restarting'
-                    };
-                    appendOutput(alias, `[Servio] Auto-restart attempt ${restartCounts[alias].count}/${MAX_RESTARTS} in ${RESTART_DELAY/1000}s...\n`, false);
-                    sendToRenderer("process-restarting", alias, {
+                    appendOutput(alias, `[Servio] Auto-restart attempt ${restartCounts[alias].count}/${MAX_RESTARTS}\n`, false);
+                    scheduleRestart(alias, config, {
                         attempt: restartCounts[alias].count,
-                        maxAttempts: MAX_RESTARTS,
-                        delay: RESTART_DELAY
+                        maxAttempts: MAX_RESTARTS
                     });
 
                     showNotification(
@@ -401,14 +434,6 @@ const startProcess = (alias, folder, command, isRestart = false) => {
                         `Auto-restart attempt ${restartCounts[alias].count}/${MAX_RESTARTS}`,
                         'info'
                     );
-                    
-                    restartTimers[alias] = setTimeout(() => {
-                        delete restartTimers[alias];
-                        if (!processes[alias]) {
-                            startProcess(alias, config.folder, config.command, true);
-                            updateTrayMenu();
-                        }
-                    }, RESTART_DELAY);
                 } else {
                     appendOutput(alias, `[Servio] Max restart attempts (${MAX_RESTARTS}) reached. Stopping auto-restart.\n`, true);
                     showNotification(
@@ -442,12 +467,21 @@ const requestProcessStop = (alias, reason = 'manual') => {
     const child = processes[alias];
 
     if (!child) {
+        const wasPending = !!restartTimers[alias];
         cancelRestart(alias);
         stopRequests.delete(alias);
+        if (wasPending) {
+            processMetadata[alias] = { ...processMetadata[alias], status: 'stopped' };
+            appendOutput(alias, `[Servio] Restart cancelled.\n`, false);
+            sendToRenderer("process-stopped", alias, { wasManualStop: true, status: 'stopped' });
+            updateTrayMenu();
+            return { success: true, message: `Restart for ${alias} cancelled.` };
+        }
         return { success: false, message: `No running process found for ${alias}.` };
     }
 
     if (stopRequests.has(alias)) {
+        if (reason !== 'restart') stopRequests.get(alias).reason = reason;
         return { success: true, message: `Process for ${alias} is already stopping.` };
     }
 
@@ -481,6 +515,20 @@ const requestProcessStop = (alias, reason = 'manual') => {
     return { success: true, message: `Stopping process for ${alias}.` };
 };
 
+const restartProcess = (alias) => {
+    if (app.isQuitting || !loadConfig().some(config => config.alias === alias)) {
+        return { success: false, message: `Cannot restart ${alias}.` };
+    }
+    if (stopRequests.has(alias) || restartTimers[alias]) {
+        return { success: false, message: `Process for ${alias} is already stopping or restarting.` };
+    }
+    if (!processes[alias]) {
+        return { success: false, message: `No running process found for ${alias}.` };
+    }
+    delete restartCounts[alias];
+    return requestProcessStop(alias, 'restart');
+};
+
 // Update tray menu with process controls
 const updateTrayMenu = () => {
     if (!tray) return;
@@ -489,19 +537,25 @@ const updateTrayMenu = () => {
     const processMenuItems = configs.map(config => {
         const isRunning = !!processes[config.alias];
         const isStopping = stopRequests.has(config.alias);
+        const isRestarting = !!restartTimers[config.alias];
         return {
-            label: `${config.alias} ${isRunning ? isStopping ? '◐' : '●' : '○'}`,
+            label: `${config.alias} ${isStopping || isRestarting ? '◐' : isRunning ? '●' : '○'}`,
             submenu: [
                 {
-                    label: isRunning ? isStopping ? 'Stopping...' : 'Stop' : 'Start',
+                    label: isStopping ? 'Stopping...' : isRestarting ? 'Cancel Restart' : isRunning ? 'Stop' : 'Start',
                     enabled: !isStopping,
                     click: () => {
-                        if (isRunning) {
+                        if (isRunning || isRestarting) {
                             requestProcessStop(config.alias);
                         } else {
                             startProcess(config.alias, config.folder, config.command);
                         }
                     }
+                },
+                {
+                    label: 'Restart',
+                    enabled: isRunning && !isStopping && !isRestarting,
+                    click: () => restartProcess(config.alias)
                 },
                 {
                     label: 'View Logs',
@@ -534,20 +588,33 @@ const updateTrayMenu = () => {
             label: 'Start All',
             click: () => {
                 configs.forEach(config => {
-                    if (!processes[config.alias]) {
+                    if (!processes[config.alias] && !restartTimers[config.alias]) {
                         startProcess(config.alias, config.folder, config.command);
                     }
                 });
             }
         },
         {
+            label: 'Restart All',
+            enabled: Object.keys(processes).some(alias => !stopRequests.has(alias)),
+            click: () => Object.keys(processes).forEach(alias => restartProcess(alias))
+        },
+        {
             label: 'Stop All',
             click: () => {
-                Object.keys(processes).forEach((alias) => requestProcessStop(alias));
+                new Set([...Object.keys(processes), ...Object.keys(restartTimers)])
+                    .forEach((alias) => requestProcessStop(alias));
                 updateTrayMenu();
             }
         },
         { type: 'separator' },
+        {
+            label: 'Settings',
+            click: () => {
+                showMainWindow();
+                mainWindow.webContents.send('open-settings');
+            }
+        },
         {
             label: "Exit",
             click: () => {
@@ -656,6 +723,22 @@ ipcMain.handle("stopProcess", (event, alias) => {
     return requestProcessStop(alias);
 });
 
+ipcMain.handle("restartProcess", (event, alias) => restartProcess(alias));
+ipcMain.handle("getAppSettings", () => appSettings);
+ipcMain.handle("saveAppSettings", (event, settings) => {
+    if (!isValidRestartDelay(settings?.restartDelaySeconds)) {
+        return { success: false, message: 'Restart delay must be a whole number from 0 to 3600 seconds.' };
+    }
+    const nextSettings = { restartDelaySeconds: settings.restartDelaySeconds };
+    try {
+        fs.writeFileSync(settingsPath, JSON.stringify(nextSettings, null, 2));
+        appSettings = nextSettings;
+        return { success: true };
+    } catch (error) {
+        return { success: false, message: `Failed to save settings: ${error.message}` };
+    }
+});
+
 // Handle getting process output
 ipcMain.handle("getProcessOutput", (event, alias) => {
     return processOutputs[alias] || [];
@@ -747,6 +830,8 @@ app.setLoginItemSettings({
 
 app.on("before-quit", () => {
     app.isQuitting = true;
+    Object.keys(restartTimers).forEach(cancelRestart);
+    stopRequests.forEach(request => { request.reason = 'quit'; });
 });
 
 app.on("window-all-closed", () => {

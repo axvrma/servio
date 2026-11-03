@@ -16,6 +16,7 @@ import {
     DragIndicator as DragIcon,
     PlaylistPlay as StartAllIcon,
     StopCircle as StopAllIcon,
+    Settings as SettingsIcon,
     FolderOpen as FolderIcon,
     Info as InfoIcon,
     Close as CloseIcon,
@@ -469,6 +470,7 @@ const ProcessCard = ({
     onToggleTerminal, 
     onStart, 
     onStop, 
+    onRestart,
     onEdit, 
     onDelete,
     onOpenTerminalWindow,
@@ -482,6 +484,8 @@ const ProcessCard = ({
     const displayStatus = status === 'stopping' || status === 'restarting'
         ? status
         : isRunning ? 'running' : status || 'stopped';
+    const isRestarting = status === 'restarting';
+    const isBusy = isRunning || isRestarting || status === 'stopping';
 
     return (
         <Card 
@@ -623,9 +627,22 @@ const ProcessCard = ({
                             <OpenInNewIcon />
                         </IconButton>
                     </Tooltip>
-                    {isRunning ? (
-                        <Tooltip title="Stop process">
+                    <Tooltip title="Restart process">
+                        <span>
+                            <IconButton
+                                aria-label={`Restart ${process.alias}`}
+                                onClick={onRestart}
+                                disabled={!isRunning || status === 'stopping' || isRestarting}
+                                sx={{ color: '#6750A4' }}
+                            >
+                                <RefreshIcon />
+                            </IconButton>
+                        </span>
+                    </Tooltip>
+                    {isBusy ? (
+                        <Tooltip title={isRestarting ? "Cancel restart" : "Stop process"}>
                             <IconButton 
+                                aria-label={isRestarting ? `Cancel restart for ${process.alias}` : `Stop ${process.alias}`}
                                 onClick={onStop}
                                 disabled={status === 'stopping'}
                                 sx={{ 
@@ -659,7 +676,7 @@ const ProcessCard = ({
                         <span>
                             <IconButton 
                                 onClick={onEdit}
-                                disabled={isRunning}
+                                disabled={isBusy}
                                 sx={{ 
                                     color: '#625B71',
                                     '&:hover': { bgcolor: alpha('#625B71', 0.08) },
@@ -676,7 +693,7 @@ const ProcessCard = ({
                         <span>
                             <IconButton 
                                 onClick={onDelete}
-                                disabled={isRunning}
+                                disabled={isBusy}
                                 sx={{ 
                                     color: '#79747E',
                                     '&:hover': { 
@@ -709,6 +726,10 @@ const App = () => {
     const [processes, setProcesses] = useState([]);
     const [modalOpen, setModalOpen] = useState(false);
     const [aboutOpen, setAboutOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [restartDelaySeconds, setRestartDelaySeconds] = useState('5');
+    const validRestartDelay = restartDelaySeconds !== '' && Number.isInteger(Number(restartDelaySeconds))
+        && Number(restartDelaySeconds) >= 0 && Number(restartDelaySeconds) <= 3600;
     const [editIndex, setEditIndex] = useState(null);
     const [newProcess, setNewProcess] = useState({ 
         alias: "", 
@@ -751,6 +772,7 @@ const App = () => {
         const unsubscribeFocus = window.electronAPI.onFocusProcess((alias) => {
             setExpandedTerminals(prev => ({ ...prev, [alias]: true }));
         });
+        const unsubscribeSettings = window.electronAPI.onOpenSettings(() => setSettingsOpen(true));
 
         const unsubscribeStarted = window.electronAPI.onProcessStarted((alias) => {
             setRunningProcesses(prev => ({ ...prev, [alias]: true }));
@@ -774,11 +796,22 @@ const App = () => {
             unsubscribeConfig();
             unsubscribeStates();
             unsubscribeFocus();
+            unsubscribeSettings();
             unsubscribeStarted();
             unsubscribeStopping();
             unsubscribeRestarting();
         };
     }, []);
+
+    useEffect(() => {
+        if (settingsOpen) {
+            window.electronAPI.getAppSettings().then(settings => {
+                setRestartDelaySeconds(String(settings.restartDelaySeconds));
+            }).catch(() => {
+                setSnackbar({ open: true, message: 'Failed to load settings', severity: 'error' });
+            });
+        }
+    }, [settingsOpen]);
 
     useEffect(() => {
         const handleProcessStopped = (alias, metadata) => {
@@ -928,6 +961,23 @@ const App = () => {
         }
     };
 
+    const handleRestart = async (index) => {
+        const process = processes[index];
+        const result = await window.electronAPI.restartProcess(process.alias);
+        setSnackbar({
+            open: true,
+            message: result.success ? `Restarting ${process.alias}` : result.message,
+            severity: result.success ? 'info' : 'error'
+        });
+    };
+
+    const handleSaveAppSettings = async () => {
+        if (!validRestartDelay) return;
+        const result = await window.electronAPI.saveAppSettings({ restartDelaySeconds: Number(restartDelaySeconds) });
+        if (result.success) setSettingsOpen(false);
+        setSnackbar({ open: true, message: result.success ? 'Settings saved' : result.message, severity: result.success ? 'success' : 'error' });
+    };
+
     const handleDelete = async (index) => {
         const process = processes[index];
         const result = await window.electronAPI.deleteConfig(process.alias);
@@ -987,7 +1037,7 @@ const App = () => {
         const newStatus = { ...processStatus };
         
         for (let i = 0; i < processes.length; i++) {
-            if (!newRunning[processes[i].alias]) {
+            if (!newRunning[processes[i].alias] && processStatus[processes[i].alias] !== 'restarting') {
                 const process = processes[i];
                 const result = await window.electronAPI.startProcess(process.alias, process.folder, process.command);
                 if (result.success) {
@@ -1007,7 +1057,8 @@ const App = () => {
     };
 
     const handleStopAll = async () => {
-        const aliasesToStop = Object.keys(runningProcesses);
+        const aliasesToStop = processes.filter(process => runningProcesses[process.alias]
+            || processStatus[process.alias] === 'restarting').map(process => process.alias);
 
         setProcessStatus(prev => {
             const next = { ...prev };
@@ -1027,6 +1078,17 @@ const App = () => {
     };
 
     const runningCount = Object.keys(runningProcesses).length;
+    const hasPendingRestarts = Object.values(processStatus).includes('restarting');
+    const canRestart = processes.some(process => runningProcesses[process.alias]
+        && processStatus[process.alias] !== 'stopping' && processStatus[process.alias] !== 'restarting');
+
+    const handleRestartAll = async () => {
+        const results = await Promise.all(processes.filter(process => runningProcesses[process.alias]
+            && processStatus[process.alias] !== 'stopping' && processStatus[process.alias] !== 'restarting')
+            .map(process => window.electronAPI.restartProcess(process.alias)));
+        const failure = results.find(result => !result.success);
+        setSnackbar({ open: true, message: failure ? failure.message : 'Restarting running processes', severity: failure ? 'error' : 'info' });
+    };
 
     return (
         <ThemeProvider theme={theme}>
@@ -1092,11 +1154,20 @@ const App = () => {
                         >
                             Start All
                         </Button>
+                        <Button
+                            variant="outlined"
+                            onClick={handleRestartAll}
+                            startIcon={<RefreshIcon />}
+                            disabled={!canRestart}
+                            sx={{ color: '#6750A4', borderColor: '#6750A4' }}
+                        >
+                            Restart All
+                        </Button>
                         <Button 
                             variant="contained"
                             onClick={handleStopAll}
                             startIcon={<StopAllIcon />}
-                            disabled={runningCount === 0}
+                            disabled={runningCount === 0 && !hasPendingRestarts}
                             sx={{ 
                                 bgcolor: '#B3261E',
                                 color: '#FFFFFF',
@@ -1119,6 +1190,11 @@ const App = () => {
                         >
                             Stop All
                         </Button>
+                        <Tooltip title="Settings">
+                            <IconButton aria-label="Settings" onClick={() => setSettingsOpen(true)} sx={{ color: '#6750A4' }}>
+                                <SettingsIcon />
+                            </IconButton>
+                        </Tooltip>
                         <Tooltip title="About Servio">
                             <IconButton 
                                 onClick={() => setAboutOpen(true)}
@@ -1219,6 +1295,7 @@ const App = () => {
                                                             onToggleTerminal={() => toggleTerminal(index)}
                                                             onStart={() => handleStart(index)}
                                                             onStop={() => handleStop(index)}
+                                                            onRestart={() => handleRestart(index)}
                                                             onOpenTerminalWindow={() => handleOpenTerminalWindow(index)}
                                                             onEdit={() => {
                                                                 setEditIndex(index);
@@ -1388,6 +1465,30 @@ const App = () => {
                     >
                         {editIndex !== null ? 'Update' : 'Add'}
                     </Button>
+                </DialogActions>
+            </Dialog>
+
+            <Dialog open={settingsOpen} onClose={() => setSettingsOpen(false)} maxWidth="xs" fullWidth>
+                <DialogTitle>Settings</DialogTitle>
+                <DialogContent>
+                    <TextField
+                        autoFocus
+                        fullWidth
+                        margin="dense"
+                        label="Restart delay (seconds)"
+                        type="number"
+                        value={restartDelaySeconds}
+                        onChange={event => setRestartDelaySeconds(event.target.value)}
+                        inputProps={{ min: 0, max: 3600, step: 1 }}
+                        error={!validRestartDelay}
+                        helperText={validRestartDelay
+                            ? 'Wait after a process stops before restarting it. Applies to manual and automatic restarts.'
+                            : 'Enter a whole number from 0 to 3600.'}
+                    />
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setSettingsOpen(false)}>Cancel</Button>
+                    <Button variant="contained" onClick={handleSaveAppSettings} disabled={!validRestartDelay}>Save</Button>
                 </DialogActions>
             </Dialog>
 

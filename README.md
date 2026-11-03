@@ -4,7 +4,8 @@ A desktop application for managing and monitoring server processes with auto-res
 
 ## Features
 
-- **Process Management**: Easily start, stop, and manage multiple server processes.
+- **Process Management**: Easily start, stop, restart, and manage multiple server processes from the app or tray menu.
+- **Configurable Restart Delay**: Restart waits for the command to stop, then waits 5 seconds before starting it again. Change the delay in Settings (0–3600 seconds); it also applies to automatic restarts. Stop or Stop All cancels a pending restart.
 - **Monitoring & Auto-Restart**: Keep track of your processes and ensure they automatically restart on failure.
 - **Notifications**: Get real-time alerts about process state changes.
 - **Modern User Interface**: Built with React and Material UI (MUI) for a clean, intuitive experience.

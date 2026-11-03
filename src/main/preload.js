@@ -13,11 +13,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     // Settings
     saveSettings: ({ alias, folder, command, autoRestart }) =>
         ipcRenderer.send("save-settings", { alias, folderPath: folder, command, autoRestart }),
+    getAppSettings: () => ipcRenderer.invoke("getAppSettings"),
+    saveAppSettings: (settings) => ipcRenderer.invoke("saveAppSettings", settings),
+    onOpenSettings: (callback) => subscribe("open-settings", callback),
     
     // Process control
     startProcess: (alias, folder, command) =>
         ipcRenderer.invoke("startProcess", alias, folder, command),
     stopProcess: (alias) => ipcRenderer.invoke("stopProcess", alias),
+    restartProcess: (alias) => ipcRenderer.invoke("restartProcess", alias),
     
     // Process output
     getProcessOutput: (alias) => ipcRenderer.invoke("getProcessOutput", alias),
