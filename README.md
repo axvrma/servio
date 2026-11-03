@@ -1,5 +1,7 @@
 # Servio
 
+![Servio desktop workspace](docs/screenshots/desktop-workspace.png)
+
 A desktop application for managing and monitoring server processes with auto-restart and notifications.
 
 ## Features
@@ -32,6 +34,7 @@ A desktop application for managing and monitoring server processes with auto-res
 
 - [Node.js](https://nodejs.org/) (Ensure you have a recent version installed)
 - npm (Comes with Node.js)
+- Node.js 24 (`nvm use` uses the checked-in .nvmrc)
 
 ### Installation
 
@@ -64,8 +67,14 @@ To make distribution bundles (e.g., `.dmg`, `.zip`, `.deb`, `.rpm`, `.exe` based
 npm run make
 ```
 
-You can also run `npm run build` which will sequentially run both `make` and `package`.
+You can also run `npm run build` to create distribution bundles. Package and Make compile the current renderer first.
 
 ## License
 
 This project is licensed under the MIT License - see the LICENSE file for details.
+
+## Desktop experience
+
+The app shares the website’s dark charcoal and sage design, local Geist fonts, original branding, process cards, and terminal styling. It includes search, filters, pointer/keyboard reordering, a dedicated output workspace, and polished settings and process dialogs. See [desktop implementation notes](docs/DESKTOP_REDESIGN.md) and [verification results](docs/DESKTOP_VERIFICATION.md).
+
+Run `npm test` for the process/configuration suite and `npm run test:ui` for real Electron UI tests. UI tests use temporary projects and leave your saved workspace unchanged.

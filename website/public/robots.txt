@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+# Production build adds the sitemap URL from VITE_SITE_URL or Netlify URL.

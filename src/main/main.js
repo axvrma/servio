@@ -1,8 +1,9 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, dialog, Notification, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, dialog, Notification, nativeImage, nativeTheme, shell } = require('electron');
 const path = require('path');
 const { exec, spawn } = require('child_process');
 const fs = require("fs");
 const { promisify } = require('util');
+const { URL } = require('url');
 
 const execAsync = promisify(exec);
 const appRoot = path.join(__dirname, "..", "..");
@@ -35,7 +36,10 @@ const processMetadata = {};
 const restartCounts = {};
 const stopRequests = new Map();
 const restartTimers = {};
+let quitInProgress = false;
+let finishingQuit = false;
 const partialOutput = {};
+let nextOutputId = 1;
 
 const MAX_OUTPUT_LINES = 1000;
 const MAX_RESTARTS = 5;
@@ -52,6 +56,11 @@ const sendToRenderer = (channel, ...args) => {
             terminalWindow.webContents.send(channel, ...args);
         }
     });
+};
+
+const protectWindow = (window) => {
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.webContents.on('will-navigate', (event) => event.preventDefault());
 };
 
 const stripAnsi = (value) => value.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, "");
@@ -160,14 +169,18 @@ const createTerminalWindow = (alias) => {
         minWidth: 560,
         minHeight: 360,
         title: `${alias} Output - Servio`,
+        backgroundColor: '#0b1114',
         icon: assetPath("icon.png"),
         webPreferences: {
             preload: path.join(__dirname, "preload.js"),
             contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
         },
     });
 
     terminalWindows.set(alias, terminalWindow);
+    protectWindow(terminalWindow);
     terminalWindow.loadFile(terminalIndexPath, { query: { alias } });
 
     terminalWindow.on("closed", () => {
@@ -240,6 +253,7 @@ const appendOutput = (alias, data, isError = false) => {
 
     lines.forEach((line) => {
         const entry = {
+            id: nextOutputId++,
             text: line,
             isError,
             timestamp
@@ -263,6 +277,7 @@ const flushPartialOutput = (alias, isError = false) => {
     }
 
     const entry = {
+        id: nextOutputId++,
         text: partialOutput[alias],
         isError,
         timestamp: new Date().toLocaleTimeString()
@@ -280,7 +295,7 @@ const flushPartialOutput = (alias, isError = false) => {
 const scheduleRestart = (alias, config, details = {}) => {
     cancelRestart(alias);
     const delay = appSettings.restartDelaySeconds * 1000;
-    processMetadata[alias] = { ...processMetadata[alias], status: 'restarting' };
+    processMetadata[alias] = { ...processMetadata[alias], status: 'restarting', restartAt: Date.now() + delay };
     appendOutput(alias, `[Servio] Restarting in ${delay / 1000}s...\n`, false);
     sendToRenderer("process-restarting", alias, { ...details, delay });
     restartTimers[alias] = setTimeout(() => {
@@ -631,15 +646,22 @@ const updateTrayMenu = () => {
 // Create the main window
 const createWindow = () => {
     mainWindow = new BrowserWindow({
-        width: 900,
-        height: 700,
+        width: 1240,
+        height: 840,
+        minWidth: 760,
+        minHeight: 560,
+        title: 'Servio — Local workspace',
+        backgroundColor: '#0b1114',
         icon: assetPath("icon.png"),
         webPreferences: {
             preload: path.join(__dirname, "preload.js"),
             contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
         },
     });
 
+    protectWindow(mainWindow);
     mainWindow.loadFile(rendererIndexPath);
 
     mainWindow.on("minimize", (event) => {
@@ -690,6 +712,83 @@ ipcMain.handle("openFolderDialog", async () => {
         properties: ["openDirectory"]
     });
     return result.filePaths[0];
+});
+
+// Request/response reads avoid depending on renderer subscription timing at startup.
+ipcMain.handle('getConfigs', () => loadConfig());
+ipcMain.handle('getAppInfo', () => ({ version: app.getVersion() }));
+ipcMain.handle('openExternal', async (event, url) => {
+    let destination;
+    try { destination = new URL(url); } catch { return { success: false, message: 'This destination is not supported.' }; }
+    if (typeof url !== 'string' || destination.origin !== 'https://github.com'
+        || destination.username || destination.password || !/^\/axvrma\/servio(?:\/|$)/.test(destination.pathname)) {
+        return { success: false, message: 'This destination is not supported.' };
+    }
+    try {
+        await shell.openExternal(destination.href);
+        return { success: true };
+    } catch {
+        return { success: false, message: 'Could not open your browser.' };
+    }
+});
+
+ipcMain.handle('saveProcessConfig', (event, input) => {
+    if (!input || typeof input.alias !== 'string' || typeof input.folder !== 'string'
+        || typeof input.command !== 'string' || !input.alias.trim() || !input.folder.trim() || !input.command.trim()) {
+        return { success: false, message: 'Add a name, working directory, and command.' };
+    }
+    const configs = loadConfig();
+    const original = input.originalAlias;
+    const index = original ? configs.findIndex(config => config.alias === original) : -1;
+    if (original && index === -1) return { success: false, message: 'This process no longer exists.' };
+    if (original && (processes[original] || stopRequests.has(original) || restartTimers[original])) {
+        return { success: false, message: 'Stop this process before editing its configuration.' };
+    }
+    const alias = input.alias.trim();
+    if (Object.prototype.hasOwnProperty.call(Object.prototype, alias)) {
+        return { success: false, message: 'Please choose a different process name.' };
+    }
+    if (configs.some((config, i) => i !== index && config.alias.toLowerCase() === alias.toLowerCase())) {
+        return { success: false, message: 'A process with this name already exists.' };
+    }
+    const config = { alias, folder: input.folder.trim(), command: input.command.trim(), autoRestart: !!input.autoRestart };
+    try {
+        if (index === -1) configs.push(config);
+        else configs[index] = config;
+        saveConfig(configs);
+        if (original && original !== alias) {
+            if (processMetadata[original]) processMetadata[alias] = processMetadata[original];
+            if (processOutputs[original]) processOutputs[alias] = processOutputs[original];
+            const previousTerminal = terminalWindows.get(original);
+            if (previousTerminal && !previousTerminal.isDestroyed()) previousTerminal.close();
+            delete processMetadata[original];
+            delete processOutputs[original];
+            delete partialOutput[original];
+            delete restartCounts[original];
+        }
+        sendToRenderer('load-config', configs);
+        sendToRenderer('load-process-states', getProcessStates());
+        updateTrayMenu();
+        return { success: true, configs };
+    } catch {
+        return { success: false, message: 'Could not save the process configuration. Please try again.' };
+    }
+});
+
+ipcMain.handle('setProcessAutoRestart', (event, alias, enabled) => {
+    if (typeof enabled !== 'boolean') return { success: false, message: 'Invalid recovery setting.' };
+    const configs = loadConfig();
+    const config = configs.find(item => item.alias === alias);
+    if (!config) return { success: false, message: 'This process no longer exists.' };
+    try {
+        config.autoRestart = enabled;
+        saveConfig(configs);
+        sendToRenderer('load-config', configs);
+        updateTrayMenu();
+        return { success: true, configs };
+    } catch {
+        return { success: false, message: 'Could not save the recovery setting.' };
+    }
 });
 
 // Handle saving settings
@@ -808,6 +907,7 @@ ipcMain.handle("resetRestartCounter", (event, alias) => {
 
 // App ready event
 app.on("ready", () => {
+    if (nativeTheme) nativeTheme.themeSource = 'dark';
     // Set dock icon on macOS
     if (process.platform === 'darwin') {
         const iconPath = assetPath('icon.icns');
@@ -828,10 +928,28 @@ app.setLoginItemSettings({
     path: app.getPath("exe"),
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
     app.isQuitting = true;
     Object.keys(restartTimers).forEach(cancelRestart);
     stopRequests.forEach(request => { request.reason = 'quit'; });
+    // Wait for the asynchronous process-tree shutdown before Electron exits.
+    // An async callback in the 'quit' event cannot finish once the app has exited.
+    if (!event || finishingQuit || Object.keys(processes).length === 0) return;
+    event.preventDefault();
+    if (quitInProgress) return;
+    quitInProgress = true;
+    const aliases = Object.keys(processes);
+    const exits = aliases.map(alias => new Promise(resolve => processes[alias].once('close', resolve)));
+    aliases.forEach(alias => requestProcessStop(alias, 'quit'));
+    const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+    (async () => {
+        await Promise.race([Promise.all(exits), wait(KILL_GRACE_TIME + 300)]);
+        await Promise.all(Object.values(processes).map(child => terminateProcessTree(child, 'SIGKILL')));
+        await Promise.race([Promise.all(exits), wait(700)]);
+    })().finally(() => {
+        finishingQuit = true;
+        app.quit();
+    }).catch(() => {});
 });
 
 app.on("window-all-closed", () => {
@@ -843,6 +961,10 @@ app.on("window-all-closed", () => {
 app.on("quit", () => {
     Object.entries(processes).forEach(([alias, proc]) => {
         if (proc && proc.pid) {
+            if (process.platform !== 'win32') {
+                signalPid(-proc.pid, 'SIGKILL');
+                signalPid(proc.pid, 'SIGKILL');
+            }
             console.log(`Killing process: ${alias} (PID: ${proc.pid})`);
             terminateProcessTree(proc, 'SIGKILL');
         }

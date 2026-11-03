@@ -4,6 +4,15 @@ const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 module.exports = {
   packagerConfig: {
     asar: true,
+    // The marketing site and development artifacts are not desktop runtime assets.
+    ignore: [
+      // Renderer dependencies are bundled by Webpack; main/preload use only built-ins.
+      // verify-package.mjs checks this assumption against the packaged sources.
+      /^\/node_modules(?:\/|$)/,
+      /^\/(?:out|website|test|docs|scripts|desktop-playwright-report|desktop-test-results)(?:\/|$)/,
+      /^\/dist\/(?!renderer\.bundle\.js(?:\.LICENSE\.txt)?$)/,
+      /^\/(?:\.env(?:\..*)?|playwright\..*|webpack\.config\.js|forge\.config\.js)$/,
+    ],
     name: 'Servio',
     executableName: 'servio',
     icon: './assets/icon',

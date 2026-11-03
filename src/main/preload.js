@@ -11,6 +11,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     openFolderDialog: () => ipcRenderer.invoke("openFolderDialog"),
     
     // Settings
+    getConfigs: () => ipcRenderer.invoke('getConfigs'),
+    getAppInfo: () => ipcRenderer.invoke('getAppInfo'),
+    openExternal: (url) => ipcRenderer.invoke('openExternal', url),
+    saveProcessConfig: (config) => ipcRenderer.invoke('saveProcessConfig', config),
+    setProcessAutoRestart: (alias, enabled) => ipcRenderer.invoke('setProcessAutoRestart', alias, enabled),
     saveSettings: ({ alias, folder, command, autoRestart }) =>
         ipcRenderer.send("save-settings", { alias, folderPath: folder, command, autoRestart }),
     getAppSettings: () => ipcRenderer.invoke("getAppSettings"),

@@ -29,6 +29,7 @@ const createApp = ({ settings, autoRestart = false } = {}) => {
         constructor() {
             super();
             this.webContents = new EventEmitter();
+            this.webContents.setWindowOpenHandler = () => {};
             this.webContents.send = (channel, ...args) => events.push({ channel, args });
         }
         loadFile() {}
@@ -244,4 +245,81 @@ test('tray Restart uses the same lifecycle and Stop All cancels pending restarts
     app.tick(10000);
     assert.equal(app.children.length, 1);
     assert.equal(app.state().status, 'stopped');
+});
+
+test('configuration rename replaces the original instead of duplicating it', () => {
+    const app = createApp();
+    const result = app.invoke('saveProcessConfig', { originalAlias: 'server', alias: 'API Server', folder: '/project', command: 'npm start', autoRestart: true });
+    assert.equal(result.success, true);
+    const saved = JSON.parse(app.files.get('/user-data/servio-config.json'));
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].alias, 'API Server');
+    assert.equal(saved[0].autoRestart, true);
+    assert.equal(app.events.some(event => event.channel === 'load-config'), true);
+});
+
+test('configuration edits reject duplicates, empty fields, missing originals and reserved names', () => {
+    const app = createApp();
+    for (const input of [
+        { alias: 'SERVER', folder: '/project', command: 'node server.js' },
+        { alias: '', folder: '/project', command: 'node server.js' },
+        { alias: 'new', folder: ' ', command: 'node server.js' },
+        { alias: 'new', folder: '/project', command: '' },
+        { originalAlias: 'deleted', alias: 'new', folder: '/project', command: 'node server.js' },
+        { alias: '__proto__', folder: '/project', command: 'node server.js' },
+        null,
+    ]) assert.equal(app.invoke('saveProcessConfig', input).success, false);
+    assert.equal(app.invoke('getConfigs').length, 1);
+});
+
+test('configuration edits are rejected for running, stopping and restart-pending processes', () => {
+    const app = createApp();
+    const edited = { originalAlias: 'server', alias: 'renamed', folder: '/project', command: 'npm start' };
+    app.start();
+    assert.equal(app.invoke('saveProcessConfig', edited).success, false);
+    app.invoke('restartProcess', 'server');
+    assert.equal(app.invoke('saveProcessConfig', edited).success, false);
+    app.exit();
+    assert.equal(app.invoke('saveProcessConfig', edited).success, false);
+    app.invoke('stopProcess', 'server');
+    assert.equal(app.invoke('saveProcessConfig', edited).success, true);
+});
+
+test('auto-restart can be toggled without rewriting a running command', () => {
+    const app = createApp();
+    app.start();
+    assert.equal(app.invoke('setProcessAutoRestart', 'server', true).success, true);
+    assert.equal(app.invoke('setProcessAutoRestart', 'server', 'true').success, false);
+    assert.equal(app.invoke('setProcessAutoRestart', 'missing', true).success, false);
+    app.exit(1, null);
+    assert.equal(app.state().status, 'restarting');
+    assert.equal(app.children.length, 1);
+});
+
+test('log entries have stable unique IDs even for identical timestamped text', () => {
+    const app = createApp();
+    app.start();
+    app.children[0].stdout.emit('data', 'same line\nsame line\n');
+    const lines = app.invoke('getProcessOutput', 'server');
+    assert.equal(new Set(lines.map(line => line.id)).size, lines.length);
+    const repeated = lines.filter(line => line.text === 'same line');
+    assert.equal(repeated.length, 2);
+    assert.notEqual(repeated[0].id, repeated[1].id);
+});
+
+test('restart metadata carries the real scheduled deadline', () => {
+    const app = createApp({ settings: { restartDelaySeconds: 8 } });
+    app.start();
+    app.invoke('restartProcess', 'server');
+    app.exit();
+    assert.equal(app.state().restartAt, 8000);
+    app.tick(8000);
+    assert.equal(app.state().status, 'running');
+});
+
+test('external navigation rejects non-project and executable destinations', async () => {
+    const app = createApp();
+    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'https://github.com/another/repo', 'https://github.com/axvrma/servio-malicious', 'https://github.com/axvrma/servio/../../another/repo', null]) {
+        assert.equal((await app.invoke('openExternal', url)).success, false);
+    }
 });

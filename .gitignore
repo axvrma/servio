@@ -28,3 +28,7 @@ npm-debug.log*
 
 # Config (user-specific)
 servio-config.json
+
+# Desktop browser test reports
+desktop-playwright-report/
+desktop-test-results/
