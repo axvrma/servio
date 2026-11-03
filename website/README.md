@@ -49,7 +49,7 @@ website/
     App.tsx / main.tsx
   tests/site.spec.ts         browser interactions and responsive checks
   scripts/                   social image generation and optional audits
-  netlify.toml               static build, cache and security headers
+  ../netlify.toml            repository-level build, cache and security headers
   AUDIT.md                   product claims and source evidence
 ```
 
@@ -69,7 +69,7 @@ The desktop showcase now uses **actual screenshots from the redesigned Electron 
 
 ## Netlify preparation — no deployment performed
 
-Connect the repository only when ready to publish. In Netlify project settings set **Base directory = `website`** so Netlify discovers `website/netlify.toml` and installs this directory's lockfile. The config explicitly sets:
+The repository-root **`netlify.toml`** selects this website independently of Netlify's initial framework detection. It sets the base directory to `website`, so dependency installation uses `website/package-lock.json` and the build runs inside this directory. The root package builds the Electron desktop app and must not be used for website hosting. The config sets:
 
 | Setting | Value |
 | --- | --- |
@@ -78,6 +78,12 @@ Connect the repository only when ready to publish. In Netlify project settings s
 | Publish (relative to base) | `dist` |
 | Node | `24` |
 | Dependencies | `npm ci` equivalent from website/package-lock.json; dev tools included |
+
+The resolved publish path is **`website/dist` relative to the repository root**. Keep `publish = "dist"` in TOML because Netlify resolves it relative to `base = "website"`; using `website/dist` there would incorrectly resolve to `website/website/dist`.
+
+For an existing Netlify project, clear any stale **Package directory** override (it can be blank), keep the repository as the project root, and let the root TOML supply the build settings. Commit and push the configuration change to the project's connected branch, then trigger a new deploy. An existing deployment does not change when local files change. In the deploy log, confirm the base is `website`, the command is `npm run build`, and the publish directory ends in `/website/dist`. The deploy file browser must show `index.html` at the publish root and the `assets/` directory beside it.
+
+A manual drag-and-drop deploy must upload **the contents of `website/dist` after building**, rather than the repository or the `website` source directory. Netlify does not run a build for a manual file upload.
 
 Only static website files are published. Electron is not hosted or executed. There are no API routes, server functions, auth, or databases. Hash navigation needs no SPA fallback; unknown paths correctly remain 404s.
 

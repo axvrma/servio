@@ -1,5 +1,6 @@
-# Configure the Netlify project's Base directory to "website".
-# Netlify then discovers this file and installs website/package-lock.json only.
+# Keep this file at the repository root so Netlify discovers it without dashboard setup.
+# Install and build the website only; the root package builds the Electron desktop app.
+# Publish is relative to the base, so this deploys website/dist (including index.html).
 [build]
   base = "website"
   command = "npm run build"
