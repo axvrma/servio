@@ -43,7 +43,7 @@ export function Download() {
               <Github size={26} />
               <span>
                 <Scale size={12} />
-                MIT · per project README
+                Apache License 2.0
               </span>
             </div>
             <a className="repo-name" href={REPO} target="_blank" rel="noreferrer">
