@@ -1,3 +1,4 @@
+import { startLandingAnalytics } from "./landingAnalytics";
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/index.css';
@@ -7,3 +8,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>,
 );
+
+if (import.meta.env.PROD) {
+  startLandingAnalytics(import.meta.env.VITE_GA_MEASUREMENT_ID);
+}
