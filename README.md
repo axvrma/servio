@@ -71,7 +71,13 @@ You can also run `npm run build` to create distribution bundles. Package and Mak
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 [Abhishek Verma](https://axvrma.com).
+
+You are welcome to use, change and share this code. If you redistribute it or something built from it, keep the license and the attribution in [NOTICE](NOTICE), and state what you changed. Suggested credit:
+
+> Based on [Servio](https://github.com/axvrma/servio) by [Abhishek Verma](https://axvrma.com)
+
+Bundled fonts keep their own licenses, included in `assets/fonts`.
 
 ## Desktop experience
 
