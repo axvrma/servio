@@ -1,3 +1,5 @@
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
@@ -21,6 +23,20 @@ module.exports = {
     darwinDarkModeSupport: true,
   },
   rebuildConfig: {},
+  hooks: {
+    // Packaging edits Info.plist after Electron is signed, which macOS reports as a
+    // damaged app. Seal the finished bundle again with an ad-hoc signature.
+    postPackage: async (_config, { platform, outputPaths }) => {
+      if (platform !== 'darwin' || process.platform !== 'darwin') return;
+      for (const outputPath of outputPaths) {
+        execFileSync(
+          'codesign',
+          ['--force', '--deep', '--sign', '-', path.join(outputPath, 'Servio.app')],
+          { stdio: 'inherit' },
+        );
+      }
+    },
+  },
   makers: [
     {
       name: '@electron-forge/maker-squirrel',
