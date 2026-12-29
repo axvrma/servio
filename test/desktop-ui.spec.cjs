@@ -78,7 +78,7 @@ test('real Electron workspace uses the website branding and has no renderer exce
   await expect(page.locator('.workspace-counts')).toContainText('4stopped');
   await page.getByRole('button', { name: 'About Servio' }).click();
   await expect(page.getByRole('dialog')).toContainText('Run it. Watch it.');
-  await expect(page.getByRole('dialog')).toContainText('VERSION 1.0.0');
+  await expect(page.getByRole('dialog')).toContainText(`VERSION ${require('../package.json').version}`);
   expect(errors).toEqual([]);
 });
 test('real child processes start, stop, restart, update uptime, and write logs', async () => {

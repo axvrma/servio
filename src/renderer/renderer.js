@@ -35,6 +35,7 @@ import {
   WarningAmberOutlined,
 } from '@mui/icons-material';
 import posthog from 'posthog-js';
+import { version as appVersion } from '../../package.json';
 import { theme } from './theme';
 import { Brand } from './components/Brand';
 import { ProcessCard } from './components/ProcessCard';
@@ -46,7 +47,7 @@ posthog.init('phc_xNrMGr9sZ36QAhi7tcWoDoLYASkc7mRcWmMAa0NWES2', {
   autocapture: true,
   capture_pageview: true,
 });
-posthog.capture('app_initialized', { app_name: 'Servio', version: '1.0.0' });
+posthog.capture('app_initialized', { app_name: 'Servio', version: appVersion });
 const api = window.electronAPI;
 const blank = () => ({ alias: '', folder: '', command: '', autoRestart: false });
 function App() {
